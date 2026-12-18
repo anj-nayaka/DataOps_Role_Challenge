@@ -111,16 +111,15 @@ def normalize_device_manufacturer(name_raw):
     """Collapse manufacturer name variants down to a canonical label."""
     if pd.isna(name_raw):
         return "Unknown"
-    name = str(name_raw).strip().lower()
-    if "ge" in name:
-        return "GE Healthcare"
-    if "philips" in name:
-        return "Philips"
-    if "samsung" in name:
-        return "Samsung"
-    if "canon" in name:
-        return "Canon Medical"
-    return name.title()
+    name = re.sub(r"[^a-z ]", "", str(name_raw).lower()).strip()  # "G.E. Healthcare" -> "ge healthcare"
+    first_word = name.split()[0] if name else ""
+    mapping = {
+        "ge": "GE Healthcare",
+        "philips": "Philips",
+        "samsung": "Samsung",
+        "canon": "Canon Medical",
+    }
+    return mapping.get(first_word, str(name_raw).strip().title())
 
 
 def clean_studies(studies):
@@ -149,6 +148,7 @@ def clean_biometry(biometry):
     biometry["device_manufacturer_clean"] = biometry["device_manufacturer"].apply(
         normalize_device_manufacturer
     )
+    print(biometry["device_manufacturer_clean"].value_counts())
     return biometry
 
 
