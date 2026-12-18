@@ -38,17 +38,24 @@ def load_data(studies_path, biometry_path):
 
 
 def parse_notes(notes_raw):
-    """
-    Some `notes` values contain a JSON blob with delivery context
-    (twin pregnancy, fetal presentation). Extract it into a dict;
-    plain free-text notes or missing notes just return {}.
-    """
+    """Returns (dict, status): status is one of
+    'empty', 'free_text', 'ok', 'repaired', 'unparseable'."""
     if pd.isna(notes_raw):
-        return {}
+        return {}, "empty"
     text = str(notes_raw).strip()
-    if text.startswith("{"):
-        return json.loads(text)
-    return {}
+    if not text.startswith("{"):
+        return {}, "free_text"
+    try:
+        return json.loads(text), "ok"
+    except json.JSONDecodeError:
+        pass
+    repaired = re.sub(r",\s*}", "}", text)
+    if not repaired.endswith("}"):
+        repaired += "}"
+    try:
+        return json.loads(repaired), "repaired"
+    except json.JSONDecodeError:
+        return {}, "unparseable"
 
 
 def normalize_gestational_age(ga_raw):
@@ -100,7 +107,10 @@ def clean_studies(studies):
     studies["gestational_age_weeks"] = studies["gestational_age_at_scan"].apply(
         normalize_gestational_age
     )
-    studies["delivery_context"] = studies["notes"].apply(parse_notes)
+    parsed = studies["notes"].apply(parse_notes)
+    studies["delivery_context"] = parsed.str[0]
+    studies["notes_parse_status"] = parsed.str[1]
+    print("Notes parse status:", studies["notes_parse_status"].value_counts().to_dict())
     studies["scan_date_parsed"] = pd.to_datetime(studies["scan_date"], errors="coerce")
     return studies
 
