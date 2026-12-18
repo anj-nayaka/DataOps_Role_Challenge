@@ -36,6 +36,14 @@ def load_data(studies_path, biometry_path):
     biometry = pd.read_csv(biometry_path)
     return studies, biometry
 
+def normalize_study_id(raw):
+    """'stu00415 ' / 'STU-00415 ' / 'STU00415' -> 'STU-00415'"""
+    if pd.isna(raw):
+        return np.nan
+    s = str(raw).strip().upper().replace(" ", "")
+    m = re.match(r"STU-?(\d+)$", s)
+    return f"STU-{int(m.group(1)):05d}" if m else np.nan
+
 
 def parse_notes(notes_raw):
     """Returns (dict, status): status is one of
@@ -117,6 +125,13 @@ def normalize_device_manufacturer(name_raw):
 
 def clean_studies(studies):
     studies = studies.copy()
+    studies["study_id"] = studies["study_id"].apply(normalize_study_id)
+
+    # drop exact duplicates BEFORE adding the dict column (dicts can't be compared)
+    n_before = len(studies)
+    studies = studies.drop_duplicates()
+    print(f"Dropped {n_before - len(studies)} exact duplicate study rows")
+
     studies["gestational_age_weeks"] = studies["gestational_age_at_scan"].apply(
         normalize_gestational_age
     )
@@ -130,6 +145,7 @@ def clean_studies(studies):
 
 def clean_biometry(biometry):
     biometry = biometry.copy()
+    biometry["study_id"] = biometry["study_id"].apply(normalize_study_id)
     biometry["device_manufacturer_clean"] = biometry["device_manufacturer"].apply(
         normalize_device_manufacturer
     )
@@ -173,7 +189,7 @@ def summarize_by_clinic(merged):
     summary = (
         merged.groupby("clinic_id")
         .agg(
-            n_studies=("study_id", "count"),
+            n_studies=("study_id", "nunique"),
             avg_gestational_age=("gestational_age_weeks", "mean"),
             avg_bpd_mm=("bpd_mm", "mean"),
             pct_flagged=("early_review_flag", "mean"),
