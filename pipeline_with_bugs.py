@@ -58,32 +58,45 @@ def parse_notes(notes_raw):
         return {}, "unparseable"
 
 
+# Plausible range for GA at an ultrasound scan, in weeks
+GA_MIN_WEEKS, GA_MAX_WEEKS = 4, 45
+# Plain numbers above this are assumed to be days (no pregnancy reaches 45+ weeks)
+GA_DAYS_CUTOFF = 45
+
+
 def normalize_gestational_age(ga_raw):
     """
-    Convert the many gestational-age formats we receive from clinics into
-    decimal weeks:
+    Convert the many gestational-age formats we receive into decimal weeks:
         "24w3d"    -> 24.43
         "24.4"     -> 24.4
         "26 weeks" -> 26.0
+        "167"      -> 23.86  (bare numbers > 45 are treated as days)
+    Values outside a plausible range return NaN.
     """
     if pd.isna(ga_raw):
         return np.nan
 
     ga_str = str(ga_raw).strip().lower()
+    weeks = np.nan
 
     match = re.match(r"(\d+)w(\d+)d", ga_str)
     if match:
-        weeks, days = int(match.group(1)), int(match.group(2))
-        return weeks + days // 7  # convert extra days into a fraction of a week
+        w, d = int(match.group(1)), int(match.group(2))
+        weeks = w + d / 7          # was d // 7, which always gave 0
+    else:
+        match = re.match(r"(\d+)\s*weeks?", ga_str)
+        if match:
+            weeks = float(match.group(1))
+        else:
+            try:
+                value = float(ga_str)
+                weeks = value / 7 if value > GA_DAYS_CUTOFF else value
+            except ValueError:
+                return np.nan
 
-    match = re.match(r"(\d+)\s*weeks?", ga_str)
-    if match:
-        return float(match.group(1))
-
-    try:
-        return float(ga_str)
-    except ValueError:
-        return np.nan
+    if not (GA_MIN_WEEKS <= weeks <= GA_MAX_WEEKS):
+        return np.nan              # e.g. -4: impossible, don't guess
+    return round(weeks, 2)
 
 
 def normalize_device_manufacturer(name_raw):
