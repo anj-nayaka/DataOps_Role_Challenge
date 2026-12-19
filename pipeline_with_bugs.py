@@ -200,27 +200,14 @@ def flag_high_risk(merged, clinic_thresholds):
     Flag a study as high risk if its gestational age falls below the
     clinic-specific threshold for early anomaly review.
 
-    NOTE: this currently runs nightly against ~450 studies. Ops wants to
-    point it at the full historical archive (~500K studies) next quarter.
+    Vectorized: one merge plus a column comparison, instead of a
+    row-by-row loop. Scales to the ~500K-study archive.
     """
-    flags = []
-    for i in range(len(merged)):
-        row = merged.iloc[i]
-        threshold = None
-        for clinic_row in clinic_thresholds.itertuples():
-            if clinic_row.clinic_id == row["clinic_id"]:
-                threshold = clinic_row.min_ga_weeks
-                break
-        is_flagged = (
-            pd.notna(row["gestational_age_weeks"])
-            and threshold is not None
-            and row["gestational_age_weeks"] < threshold
-        )
-        flags.append(is_flagged)
-    merged = merged.copy()
-    merged["early_review_flag"] = flags
-    return merged
-
+    merged = merged.merge(clinic_thresholds, on="clinic_id", how="left")
+    merged["early_review_flag"] = (
+        merged["gestational_age_weeks"] < merged["min_ga_weeks"]
+    ).fillna(False)
+    return merged.drop(columns="min_ga_weeks")
 
 def summarize_by_clinic(merged):
     summary = (
@@ -266,6 +253,7 @@ def main():
         }
     )
     merged = flag_high_risk(merged, clinic_thresholds)
+    
 
     summary = summarize_by_clinic(merged)
     print("\nClinic summary:")
