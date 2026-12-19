@@ -16,6 +16,8 @@ Inputs (same folder):
 Output:
     analysis_ready.csv
     clinic_summary.png
+    biometry_zscores_by_clinic.csv
+    biometry_zscores.png
 """
 
 import json
@@ -152,7 +154,8 @@ def clean_studies(studies):
     studies["delivery_context"] = parsed.str[0]
     studies["notes_parse_status"] = parsed.str[1]
     print("Notes parse status:", studies["notes_parse_status"].value_counts().to_dict())
-        # Dates: 4 formats in the file. Source uses month-first (e.g. 11/27/2025).
+
+    # Dates: 4 formats in the file. Source uses month-first (e.g. 11/27/2025).
     studies["scan_date_parsed"] = pd.to_datetime(
         studies["scan_date"], format="mixed", utc=True, errors="coerce"
     ).dt.tz_localize(None).dt.normalize()
@@ -233,20 +236,101 @@ def plot_clinic_summary(summary, out_path="clinic_summary.png"):
     fig.savefig(out_path)
     plt.close(fig)
 
-ANATOMY_WINDOW = (18, 22)  # weeks; standard window for the mid-pregnancy anomaly scan
 
-def anatomy_scan_timing(merged):
-    """Per clinic: share of studies scanned before, within, or after the 18-22 week window."""
-    s = merged.drop_duplicates("study_id").copy()   # one row per study, not per image
-    lo, hi = ANATOMY_WINDOW
-    ga = s["gestational_age_weeks"]
-    s["scan_timing"] = np.select(
-        [ga.isna(), ga < lo, ga <= hi],
-        ["unknown GA", "early (<18w)", "in window (18-22w)"],
-        default="late (>22w)",
+# --- Added metric: fetal biometry z-scores --------------------------------
+# Reference: INTERGROWTH-21st fetal growth standards
+# Papageorghiou et al., "International standards for fetal growth based on
+# serial ultrasound measurements", The Lancet 2014; 384: 869-79, Table 2.
+# GA in exact weeks; the standards are valid from 14 to 40 weeks.
+IG21_GA_RANGE = (14, 40)
+BIOMETRY = ["bpd_mm", "hc_mm", "ac_mm", "fl_mm"]
+Z_COLS = [m.replace("_mm", "_z") for m in BIOMETRY]
+Z_GROWTH_CONCERN = 2   # |z| > 2: outside ~3rd-97th centile, worth a clinical look
+Z_LIKELY_ERROR = 4     # |z| > 4: more likely a data-entry error than a real baby
+
+
+def ig21_reference(measure, ga):
+    """Expected (mean_mm, sd_mm) for a biometry measure at gestational age ga (weeks)."""
+    ln = np.log(ga)
+    if measure == "hc_mm":
+        mean = -28.2849 + 1.69267 * ga**2 - 0.397485 * ga**2 * ln
+        sd = 1.98735 + 0.0136772 * ga**3 - 0.00726264 * ga**3 * ln + 0.000976253 * ga**3 * ln**2
+    elif measure == "bpd_mm":
+        mean = 5.60878 + 0.158369 * ga**2 - 0.00256379 * ga**3
+        sd = np.exp(0.101242 + 0.00150557 * ga**3 - 0.000771535 * ga**3 * ln
+                    + 0.0000999638 * ga**3 * ln**2)
+    elif measure == "ac_mm":
+        mean = -81.3243 + 11.6772 * ga - 0.000561865 * ga**3
+        sd = -4.36302 + 0.121445 * ga**2 - 0.0130256 * ga**3 + 0.00282143 * ga**3 * ln
+    elif measure == "fl_mm":
+        mean = -39.9616 + 4.32298 * ga - 0.0380156 * ga**2
+        sd = np.exp(0.605843 - 42.0014 * ga**-2 + 0.00000917972 * ga**3)
+    else:
+        raise ValueError(f"Unknown measure: {measure}")
+    return mean, sd
+
+
+def add_biometry_zscores(merged):
+    """
+    z = (measured - expected mean at this GA) / expected SD at this GA.
+    z = 0 is exactly typical. GA outside 14-40 weeks or a missing value gives NaN.
+    """
+    merged = merged.copy()
+    lo, hi = IG21_GA_RANGE
+    ga = merged["gestational_age_weeks"].where(merged["gestational_age_weeks"].between(lo, hi))
+    for m, z in zip(BIOMETRY, Z_COLS):
+        mean, sd = ig21_reference(m, ga)
+        merged[z] = ((pd.to_numeric(merged[m], errors="coerce") - mean) / sd).round(2)
+    merged["max_abs_z"] = merged[Z_COLS].abs().max(axis=1)
+    return merged
+
+
+def biometry_zscores_by_clinic(merged):
+    """
+    Per clinic, counted per study (a study is flagged if any of its images is):
+      - % of studies with a measurement beyond +/-2 SD (possible growth concern)
+      - % beyond +/-4 SD (probable data-entry error, to review)
+      - mean z for each measure (a clinic consistently above or below 0 hints
+        at a systematic measurement or calibration difference)
+    """
+    per_study = (
+        merged.dropna(subset=["max_abs_z"])
+        .groupby(["clinic_id", "study_id"])["max_abs_z"].max()
+        .reset_index()
     )
-    table = pd.crosstab(s["clinic_id"], s["scan_timing"], normalize="index").mul(100).round(1)
-    return table.reset_index()
+    per_study["growth_concern"] = per_study["max_abs_z"].between(
+        Z_GROWTH_CONCERN, Z_LIKELY_ERROR, inclusive="right")
+    per_study["likely_error"] = per_study["max_abs_z"] > Z_LIKELY_ERROR
+
+    table = per_study.groupby("clinic_id").agg(
+        n_studies_scored=("study_id", "nunique"),
+        pct_beyond_2sd=("growth_concern", "mean"),
+        pct_beyond_4sd=("likely_error", "mean"),
+    )
+    table[["pct_beyond_2sd", "pct_beyond_4sd"]] = (table[["pct_beyond_2sd", "pct_beyond_4sd"]] * 100).round(1)
+    mean_z = merged.groupby("clinic_id")[Z_COLS].mean().round(2).add_prefix("mean_")
+    return table.join(mean_z).reset_index()
+
+
+def plot_biometry_zscores(merged, out_path="biometry_zscores.png"):
+    """HC z-score against gestational age, one dot per image, with +/-2 and +/-4 bands."""
+    d = merged.dropna(subset=["hc_z"])
+    fig, ax = plt.subplots(figsize=(9, 5))
+    ax.axhspan(-Z_GROWTH_CONCERN, Z_GROWTH_CONCERN, color="#2ca25f", alpha=0.12,
+               label="Normal range (within ±2 SD)")
+    for y in (-Z_LIKELY_ERROR, Z_LIKELY_ERROR):
+        ax.axhline(y, color="#d7301f", linestyle="--", linewidth=1)
+    ax.axhline(0, color="grey", linewidth=0.8)
+    ax.scatter(d["gestational_age_weeks"], d["hc_z"], s=14, alpha=0.7, color="#3182bd")
+    ax.plot([], [], color="#d7301f", linestyle="--", label="±4 SD (probable data error)")
+    ax.set_xlabel("Gestational age at scan (weeks)")
+    ax.set_ylabel("Head circumference z-score")
+    ax.set_title("Head circumference vs INTERGROWTH-21st standard")
+    ax.legend(loc="upper left", frameon=False)
+    fig.tight_layout()
+    fig.savefig(out_path, dpi=150)
+    plt.close(fig)
+
 
 def main():
     studies, biometry = load_data(STUDIES_PATH, BIOMETRY_PATH)
@@ -268,7 +352,7 @@ def main():
         }
     )
     merged = flag_high_risk(merged, clinic_thresholds)
-    
+    merged = add_biometry_zscores(merged)
 
     summary = summarize_by_clinic(merged)
     print("\nClinic summary:")
@@ -278,10 +362,15 @@ def main():
     plot_clinic_summary(summary)
     print("\nWrote analysis_ready.csv and clinic_summary.png")
 
-    timing = anatomy_scan_timing(merged)
-    print("\nAnatomy-scan timing by clinic (% of studies):")
-    print(timing.to_string(index=False))
-    timing.to_csv("anatomy_scan_timing.csv", index=False)
+    print("\nBiometry z-scores, all images (expect mean ~0, std ~1 for typical babies):")
+    print(merged[Z_COLS].describe().round(2))
+
+    zsum = biometry_zscores_by_clinic(merged)
+    print("\nBiometry z-scores by clinic:")
+    print(zsum.to_string(index=False))
+    zsum.to_csv("biometry_zscores_by_clinic.csv", index=False)
+    plot_biometry_zscores(merged)
+    print("\nWrote biometry_zscores_by_clinic.csv and biometry_zscores.png")
 
 
 if __name__ == "__main__":
