@@ -65,26 +65,26 @@ The 50 blank risk flags and 115 blank outcomes were already blank in the raw fil
 
 **Check:** I ran the old and new versions side by side. The flags were identical.
 
-## 8. Added metric: anatomy-scan timing
-**Options considered:**
-- Data quality score per clinic: useful, but purely operational.
-- Head size against gestational age: clinically strong, but needs a reference growth chart.
-- Patients without biometry flagged as needing monitoring: rejected, because missing data in this extract does not prove a mother is unmonitored.
-- Anatomy-scan timing: chosen.
+## 8. Added metric: fetal biometry z-scores
+- **Why:** I wanted a metric that connects data quality with patient care. A growth measurement
+  only reassures a family if it is accurate, so I compared every measurement with a published standard.
+- **First attempt:** anatomy-scan timing (% of scans at 18-22 weeks). I dropped it because without a
+  scan-type column a "late" scan could just be a growth scan, so it could not say anything about care.
+- **Other options I considered:** a data-quality score per clinic, and a care-gap metric. I rejected
+  the care gap because missing measurements in this file do not prove a mother is not being monitored.
+- **How:** INTERGROWTH-21st equations (Lancet 2014, Table 2) give the typical value and spread at each GA.
+  `z = (value - typical) / spread`, only for GA 14-40 weeks. A study counts once, using its largest |z|.
+- **Result:** every clinic had 90-95% of studies beyond +/-2 SD. That is not believable, so I looked closer.
 
-**Why it matters:** the 18 to 22 week scan is when most fetal anomalies (heart defects, spina bifida, cleft lip) are found. A scan in that window gives the family reassurance, or time for counselling, further tests and delivery planning. Too early, and organs like the heart can't be fully assessed. Too late, and options narrow; in India the MTP Act limit is 24 weeks for most cases.
+## 9. AC column is probably a diameter
+- **Found:** AC z-scores averaged -12.9. Average `ac_mm` is 66 mm while HC is 225 mm. In real babies
+  AC and HC are about the same size.
+- **Check:** `check_ac_units` multiplies AC by pi without changing the data. The mean z becomes +2.0.
+- **Decision:** flag it, do not convert. AC is left out of the z-score flags until the unit is confirmed.
 
-**How:** one row per study. The cleaned GA is grouped as early (<18w), in window (18 to 22w), late (>22w) or unknown, then shown as a percentage per clinic.
-
-**Result:** 17 to 30% of studies fall in the window. CLN-07 is highest (30.5%) and CLN-06 lowest (16.9%). The metric depends on the GA fix in step 2. With the old bugs, it would have been meaningless.
-
-**Limitation:** a late scan is not necessarily a missed anatomy scan. It may be a third-trimester growth scan, with the anatomy scan done elsewhere. The data has no scan-type column.
-
-## 9. Summary counted images, not studies
-**Found:** biometry has one row per image, and `pct_flagged` averaged over rows. A study with 3 images counted 3 times, so clinics that take more images looked riskier.
-
-**Fix:** `drop_duplicates("study_id")` at the start of `summarize_by_clinic`.
-
-**Result:** small changes in 5 clinics (CLN-04 went from 27.1% to 27.5%). The gap would grow with more images per study.
-
-**Trade-off:** `avg_bpd_mm` now uses the first image of each study.
+## 10. Measurements do not match real growth
+- **Found:** the z-score chart shows the same downward slope in BPD, HC and FL (+8 SD early, -5 SD late).
+- **Meaning:** the measurements grow more slowly with GA than real babies. Likely how the synthetic
+  data was generated. No clinic stands out.
+- **Takeaway:** the metric works as a plausibility check. On this data it shows the source does not
+  follow real fetal growth, which is what you want to catch before anyone uses it.
