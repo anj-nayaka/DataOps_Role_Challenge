@@ -232,6 +232,20 @@ def plot_clinic_summary(summary, out_path="clinic_summary.png"):
     fig.savefig(out_path)
     plt.close(fig)
 
+ANATOMY_WINDOW = (18, 22)  # weeks; standard window for the mid-pregnancy anomaly scan
+
+def anatomy_scan_timing(merged):
+    """Per clinic: share of studies scanned before, within, or after the 18-22 week window."""
+    s = merged.drop_duplicates("study_id").copy()   # one row per study, not per image
+    lo, hi = ANATOMY_WINDOW
+    ga = s["gestational_age_weeks"]
+    s["scan_timing"] = np.select(
+        [ga.isna(), ga < lo, ga <= hi],
+        ["unknown GA", "early (<18w)", "in window (18-22w)"],
+        default="late (>22w)",
+    )
+    table = pd.crosstab(s["clinic_id"], s["scan_timing"], normalize="index").mul(100).round(1)
+    return table.reset_index()
 
 def main():
     studies, biometry = load_data(STUDIES_PATH, BIOMETRY_PATH)
@@ -262,6 +276,11 @@ def main():
     merged.to_csv("analysis_ready.csv", index=False)
     plot_clinic_summary(summary)
     print("\nWrote analysis_ready.csv and clinic_summary.png")
+
+    timing = anatomy_scan_timing(merged)
+    print("\nAnatomy-scan timing by clinic (% of studies):")
+    print(timing.to_string(index=False))
+    timing.to_csv("anatomy_scan_timing.csv", index=False)
 
 
 if __name__ == "__main__":
