@@ -191,7 +191,7 @@ def clean_biometry(biometry):
 
 def merge_datasets(studies, biometry):
     """Join clinical metadata with the corresponding imaging measurements."""
-    merged = studies.merge(biometry, on="study_id", how="inner")
+    merged = studies.merge(biometry, on="study_id", how="left")
     return merged
 
 
@@ -255,6 +255,9 @@ def main():
 
     merged = merge_datasets(studies, biometry)
     print(f"Merged dataset has {len(merged)} rows.")
+
+    no_biometry = merged.loc[merged["device_manufacturer_clean"].isna(), "study_id"].nunique()
+    print(f"Studies with no biometry: {no_biometry}")
 
     clinic_thresholds = pd.DataFrame(
         {
