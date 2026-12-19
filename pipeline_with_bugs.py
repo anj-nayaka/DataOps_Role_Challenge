@@ -210,6 +210,7 @@ def flag_high_risk(merged, clinic_thresholds):
     return merged.drop(columns="min_ga_weeks")
 
 def summarize_by_clinic(merged):
+    merged = merged.drop_duplicates("study_id")   # one row per study, so multi-image studies aren't counted multiple times
     summary = (
         merged.groupby("clinic_id")
         .agg(
