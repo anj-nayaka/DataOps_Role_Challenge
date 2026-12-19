@@ -236,7 +236,6 @@ def plot_clinic_summary(summary, out_path="clinic_summary.png"):
     fig.savefig(out_path)
     plt.close(fig)
 
-
 # --- Added metric: fetal biometry z-scores --------------------------------
 # Reference: INTERGROWTH-21st fetal growth standards
 # Papageorghiou et al., "International standards for fetal growth based on
@@ -244,7 +243,9 @@ def plot_clinic_summary(summary, out_path="clinic_summary.png"):
 # GA in exact weeks; the standards are valid from 14 to 40 weeks.
 IG21_GA_RANGE = (14, 40)
 BIOMETRY = ["bpd_mm", "hc_mm", "ac_mm", "fl_mm"]
-Z_COLS = [m.replace("_mm", "_z") for m in BIOMETRY]
+# AC is excluded from flagging: its values are ~1/3 of the standard at every GA
+# (see check_ac_units). Scored until the data source confirms the unit.
+SCORED_Z = ["bpd_z", "hc_z", "fl_z"]
 Z_GROWTH_CONCERN = 2   # |z| > 2: outside ~3rd-97th centile, worth a clinical look
 Z_LIKELY_ERROR = 4     # |z| > 4: more likely a data-entry error than a real baby
 
@@ -270,28 +271,47 @@ def ig21_reference(measure, ga):
     return mean, sd
 
 
+def _scorable_ga(merged):
+    lo, hi = IG21_GA_RANGE
+    return merged["gestational_age_weeks"].where(merged["gestational_age_weeks"].between(lo, hi))
+
+
 def add_biometry_zscores(merged):
     """
     z = (measured - expected mean at this GA) / expected SD at this GA.
     z = 0 is exactly typical. GA outside 14-40 weeks or a missing value gives NaN.
     """
     merged = merged.copy()
-    lo, hi = IG21_GA_RANGE
-    ga = merged["gestational_age_weeks"].where(merged["gestational_age_weeks"].between(lo, hi))
-    for m, z in zip(BIOMETRY, Z_COLS):
+    ga = _scorable_ga(merged)
+    for m in BIOMETRY:
         mean, sd = ig21_reference(m, ga)
-        merged[z] = ((pd.to_numeric(merged[m], errors="coerce") - mean) / sd).round(2)
-    merged["max_abs_z"] = merged[Z_COLS].abs().max(axis=1)
+        merged[m.replace("_mm", "_z")] = ((pd.to_numeric(merged[m], errors="coerce") - mean) / sd).round(2)
+    merged["max_abs_z"] = merged[SCORED_Z].abs().max(axis=1)
     return merged
+
+
+def check_ac_units(merged):
+    """
+    Evidence check only, no data is changed. If ac_mm were a diameter,
+    then ac_mm * pi would be the circumference. Compare both against the standard.
+    """
+    ga = _scorable_ga(merged)
+    mean, sd = ig21_reference("ac_mm", ga)
+    ac = pd.to_numeric(merged["ac_mm"], errors="coerce")
+    as_recorded = ((ac - mean) / sd).mean()
+    if_diameter = ((ac * np.pi - mean) / sd).mean()
+    print("\nAC unit check (mean z vs INTERGROWTH-21st):")
+    print(f"  ac_mm as recorded:         {as_recorded:6.2f}")
+    print(f"  ac_mm x pi (if diameter):  {if_diameter:6.2f}")
+    print("  AC excluded from flags until the unit is confirmed with the data source.")
 
 
 def biometry_zscores_by_clinic(merged):
     """
-    Per clinic, counted per study (a study is flagged if any of its images is):
-      - % of studies with a measurement beyond +/-2 SD (possible growth concern)
-      - % beyond +/-4 SD (probable data-entry error, to review)
-      - mean z for each measure (a clinic consistently above or below 0 hints
-        at a systematic measurement or calibration difference)
+    Per clinic, one count per study (a study counts if any of its measurement rows does):
+      - % of studies with BPD/HC/FL between 2 and 4 SD from typical (possible growth concern)
+      - % beyond 4 SD (probable data-entry error, to review)
+      - mean z for each measure (a clinic far from 0 may measure differently)
     """
     per_study = (
         merged.dropna(subset=["max_abs_z"])
@@ -304,29 +324,31 @@ def biometry_zscores_by_clinic(merged):
 
     table = per_study.groupby("clinic_id").agg(
         n_studies_scored=("study_id", "nunique"),
-        pct_beyond_2sd=("growth_concern", "mean"),
+        pct_2_to_4sd=("growth_concern", "mean"),
         pct_beyond_4sd=("likely_error", "mean"),
     )
-    table[["pct_beyond_2sd", "pct_beyond_4sd"]] = (table[["pct_beyond_2sd", "pct_beyond_4sd"]] * 100).round(1)
-    mean_z = merged.groupby("clinic_id")[Z_COLS].mean().round(2).add_prefix("mean_")
+    pct = ["pct_2_to_4sd", "pct_beyond_4sd"]
+    table[pct] = (table[pct] * 100).round(1)
+    mean_z = merged.groupby("clinic_id")[SCORED_Z].mean().round(2).add_prefix("mean_")
     return table.join(mean_z).reset_index()
 
 
 def plot_biometry_zscores(merged, out_path="biometry_zscores.png"):
-    """HC z-score against gestational age, one dot per image, with +/-2 and +/-4 bands."""
-    d = merged.dropna(subset=["hc_z"])
-    fig, ax = plt.subplots(figsize=(9, 5))
-    ax.axhspan(-Z_GROWTH_CONCERN, Z_GROWTH_CONCERN, color="#2ca25f", alpha=0.12,
-               label="Normal range (within ±2 SD)")
-    for y in (-Z_LIKELY_ERROR, Z_LIKELY_ERROR):
-        ax.axhline(y, color="#d7301f", linestyle="--", linewidth=1)
-    ax.axhline(0, color="grey", linewidth=0.8)
-    ax.scatter(d["gestational_age_weeks"], d["hc_z"], s=14, alpha=0.7, color="#3182bd")
-    ax.plot([], [], color="#d7301f", linestyle="--", label="±4 SD (probable data error)")
-    ax.set_xlabel("Gestational age at scan (weeks)")
-    ax.set_ylabel("Head circumference z-score")
-    ax.set_title("Head circumference vs INTERGROWTH-21st standard")
-    ax.legend(loc="upper left", frameon=False)
+    """BPD, HC and FL z-scores against gestational age, with +/-2 and +/-4 bands."""
+    labels = {"bpd_z": "BPD", "hc_z": "HC", "fl_z": "FL"}
+    fig, axes = plt.subplots(1, 3, figsize=(14, 4.5), sharey=True)
+    for ax, z in zip(axes, SCORED_Z):
+        d = merged.dropna(subset=[z])
+        ax.axhspan(-Z_GROWTH_CONCERN, Z_GROWTH_CONCERN, color="#2ca25f", alpha=0.12)
+        for y in (-Z_LIKELY_ERROR, Z_LIKELY_ERROR):
+            ax.axhline(y, color="#d7301f", linestyle="--", linewidth=1)
+        ax.axhline(0, color="grey", linewidth=0.8)
+        ax.scatter(d["gestational_age_weeks"], d[z], s=12, alpha=0.7, color="#3182bd")
+        ax.set_title(labels[z])
+        ax.set_xlabel("Gestational age (weeks)")
+    axes[0].set_ylabel("z-score vs INTERGROWTH-21st")
+    fig.suptitle("Fetal measurements vs international standard  "
+                 "(green: within ±2 SD, red dashed: ±4 SD)")
     fig.tight_layout()
     fig.savefig(out_path, dpi=150)
     plt.close(fig)
@@ -362,11 +384,12 @@ def main():
     plot_clinic_summary(summary)
     print("\nWrote analysis_ready.csv and clinic_summary.png")
 
-    print("\nBiometry z-scores, all images (expect mean ~0, std ~1 for typical babies):")
-    print(merged[Z_COLS].describe().round(2))
+    print("\nBiometry z-scores, all measurement rows (typical babies: mean ~0, std ~1):")
+    print(merged[["bpd_z", "hc_z", "ac_z", "fl_z"]].describe().round(2))
+    check_ac_units(merged)
 
     zsum = biometry_zscores_by_clinic(merged)
-    print("\nBiometry z-scores by clinic:")
+    print("\nBiometry z-scores by clinic (BPD, HC, FL):")
     print(zsum.to_string(index=False))
     zsum.to_csv("biometry_zscores_by_clinic.csv", index=False)
     plot_biometry_zscores(merged)
