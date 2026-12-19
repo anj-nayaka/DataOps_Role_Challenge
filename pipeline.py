@@ -7,7 +7,7 @@ normalizes key fields, merges the two sources into one analysis-ready
 table, and produces a summary report + a visualization comparing clinics.
 
 Run:
-    python pipeline_with_bugs.py
+    python pipeline.py
 
 Inputs (same folder):
     patient_studies.csv
