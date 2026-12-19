@@ -1,3 +1,4 @@
 import pandas as pd
-df = pd.read_csv("analysis_ready.csv")
-print(df.sort_values("gestational_age_weeks", ascending=False)[["gestational_age_at_scan","gestational_age_weeks"]].head(15))
+s = pd.read_csv("patient_studies.csv")
+print(s["risk_flag"].value_counts(dropna=False))
+print(s["outcome"].value_counts(dropna=False))

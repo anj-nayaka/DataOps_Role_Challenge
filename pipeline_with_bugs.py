@@ -44,6 +44,20 @@ def normalize_study_id(raw):
     m = re.match(r"STU-?(\d+)$", s)
     return f"STU-{int(m.group(1)):05d}" if m else np.nan
 
+RISK_MAP = {"y": True, "yes": True, "1": True, "high": True,
+            "n": False, "no": False, "0": False, "low": False, "normal": False}
+
+def normalize_risk_flag(raw):
+    if pd.isna(raw):
+        return np.nan
+    return RISK_MAP.get(str(raw).strip().lower(), np.nan)  # unknown label -> NaN, not a guess
+
+def normalize_outcome(raw):
+    if pd.isna(raw):
+        return np.nan
+    key = re.sub(r"[^a-z]", "", str(raw).lower())   # "Live Birth " / "live_birth" -> "livebirth"
+    return {"livebirth": "Live birth", "stillbirth": "Stillbirth"}.get(key, str(raw).strip())
+
 
 def parse_notes(notes_raw):
     """Returns (dict, status): status is one of
@@ -138,7 +152,30 @@ def clean_studies(studies):
     studies["delivery_context"] = parsed.str[0]
     studies["notes_parse_status"] = parsed.str[1]
     print("Notes parse status:", studies["notes_parse_status"].value_counts().to_dict())
-    studies["scan_date_parsed"] = pd.to_datetime(studies["scan_date"], errors="coerce")
+        # Dates: 4 formats in the file. Source uses month-first (e.g. 11/27/2025).
+    studies["scan_date_parsed"] = pd.to_datetime(
+        studies["scan_date"], format="mixed", utc=True, errors="coerce"
+    ).dt.tz_localize(None).dt.normalize()
+    studies["scan_date_display"] = studies["scan_date_parsed"].dt.strftime("%d/%m/%Y")
+    print("Unparsed scan dates:", studies["scan_date_parsed"].isna().sum())
+
+    # Birth weight: values under 10 are clearly kg, convert to grams
+    bw = pd.to_numeric(studies["birth_weight_g"], errors="coerce")
+    n_kg = (bw < 10).sum()
+    studies["birth_weight_g"] = np.where(bw < 10, bw * 1000, bw)
+    print(f"Converted {n_kg} birth weights from kg to g")
+
+    # Risk flag and outcome: one consistent label each
+    studies["is_high_risk"] = studies["risk_flag"].apply(normalize_risk_flag)
+    studies["outcome_clean"] = studies["outcome"].apply(normalize_outcome)
+    print("Risk flag:", studies["is_high_risk"].value_counts(dropna=False).to_dict())
+    print("Outcome:", studies["outcome_clean"].value_counts(dropna=False).to_dict())
+
+    # Maternal age: outside 12 to 60 is a data-entry error, so set NaN
+    age = pd.to_numeric(studies["maternal_age"], errors="coerce")
+    bad_age = ~age.between(12, 60) & age.notna()
+    print(f"Set {bad_age.sum()} impossible maternal ages to NaN")
+    studies["maternal_age"] = age.where(~bad_age)
     return studies
 
 
